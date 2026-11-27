@@ -9,12 +9,15 @@ document.body.appendChild(fl);
 
 const K='aeth_todo_v1';
 let S;try{S=JSON.parse(localStorage.getItem(K))}catch(e){}
-const norm=()=>{S=S||{};S.tasks=S.tasks||[];S.cfg=Object.assign({soon:3,stale:14,sugMax:3,reset:4,fx:1,tabPos:0,early:3,remindMin:10,remindDef:1,tzo:480,tok:30},S.cfg);S.cfgMod=S.cfgMod||{};S.skip=S.skip||{};S.fold=S.fold||{};S.sug=S.sug||{d:'',n:0};S.best=S.best||0};norm();
+const norm=()=>{S=S||{};S.tasks=S.tasks||[];S.cfg=Object.assign({soon:3,stale:14,sugMax:3,reset:4,fx:1,tabPos:0,early:3,remindMin:10,remindDef:1,tzo:480,tok:30},S.cfg);S.cfgMod=S.cfgMod||{};S.skip=S.skip||{};S.fold=S.fold||{};S.sug=S.sug||{d:'',n:0};S.best=S.best||0;
+  if(S.dead)S.tasks=S.tasks.filter(t=>!S.dead[t.id])};norm();   // 墓碑裡的 id 一律不留：舊版裝置推上來的殘留、合併漏網的，都在這裡擋掉
+
 let view='today',fpOpen=false,sugId=null,pend=null,ovMode='';
 let dirty=false,saveSeq=0,cloudReady=false,pushT=0,pullTries=0;
 /* 完成紀錄只看最近五條：從第六條開始，備註和小步驟就不留了（任務本身和完成次數照舊保留） */
 const KEEP_RECENT=5;   // 備註／小步驟保留到最近 5 條完成紀錄（畫面顯示 4 條 + 1 條緩衝，避免剛完成又取消時資料不見）
 const DONE_TTL=90*864e5;   // 完成超過 90 天的任務直接清掉（畫面只用得到今天／近 7 日／最近 4 條；單日最高另外存在 S.best）
+const DEAD_TTL=730*864e5;
 function pruneDoneExtras(){const nowT=Date.now();
   if(S.tasks.some(t=>t.done&&t.doneTs&&nowT-t.doneTs>DONE_TTL))S.tasks=S.tasks.filter(t=>!(t.done&&t.doneTs&&nowT-t.doneTs>DONE_TTL));
   const dn=S.tasks.filter(t=>t.done).sort((a,b)=>(b.doneTs||0)-(a.doneTs||0));
@@ -27,14 +30,14 @@ function stampChanges(){let now=Date.now();S.tasks.forEach(t=>{if((t.mod||0)>=no
     // 有改動的任務蓋上修改時間；刪掉的任務記一筆墓碑，合併時才知道是刪除而不是「對方沒有」
   S.tasks.forEach(t=>{cur.add(t.id);if(snapMap.get(t.id)!==tj(t))t.mod=now});
   S.dead=S.dead||{};snapMap.forEach((_,id)=>{if(!cur.has(id))S.dead[id]=now});
-  Object.keys(S.dead).forEach(id=>{if(cur.has(+id)||now-S.dead[id]>365*864e5)delete S.dead[id]});
+  Object.keys(S.dead).forEach(id=>{if(now-S.dead[id]>DEAD_TTL)delete S.dead[id]});   // 墓碑只在超過 2 年才清（一個 id 才幾個 byte）；絕不因為『同 id 又出現』而撤銷，不然舊裝置一推就復活
   rebuildSnap()}
 function mergeS(L,R){const lu=L.updatedAt||0,ru=R.updatedAt||0,dead=Object.assign({},R.dead||{});
   Object.keys(L.dead||{}).forEach(id=>{dead[id]=Math.max(dead[id]||0,L.dead[id])});
   const lm=new Map((L.tasks||[]).map(t=>[t.id,t])),rm=new Map((R.tasks||[]).map(t=>[t.id,t])),ids=[...lm.keys(),...[...rm.keys()].filter(k=>!lm.has(k))],out=[];
   let conf=0;
   ids.forEach(id=>{const a=lm.get(id),b=rm.get(id);if(a&&b&&tj(a)!==tj(b))conf++;let pick=a&&b?(((a.mod||0)!==(b.mod||0))?((a.mod||0)>(b.mod||0)?a:b):(lu>=ru?a:b)):(a||b);   // 沒有 mod 的舊任務視為「最舊」，不再借用整份文件的時間去贏過對方剛改的版本
-    if(dead[id]&&dead[id]>(pick.mod||0))return;   // 刪除比最後一次修改還新 → 維持刪除
+    if(dead[id])return;   // 刪除永遠贏：任務 id 是唯一的，不會被重新使用（復原／還原備份會換新 id），所以不必也不能拿兩台裝置的時鐘比『誰比較新』
     out.push(pick)});
   const base=lu>=ru?L:R,oth=lu>=ru?R:L;
   /* 設定逐項合併：每一項各自記修改時間，誰最後改誰贏（不再整包跟著「比較新的那份」走，另一台改的設定才不會被蓋掉） */
@@ -61,6 +64,9 @@ const dateForTime=tm=>(tm&&+String(tm).slice(0,2)<S.cfg.reset)?tomorrow():today(
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const $=id=>document.getElementById('td-'+id);
 const by=id=>S.tasks.find(t=>t.id==id);
+/* 給任務一個全新的 id（復原刪除／還原備份用）：舊 id 的墓碑留著，別台裝置上的舊副本才不會把它『刪』掉或復活 */
+function reid(t){const o=t.id;let n=Date.now();while(by(n)||(S.dead&&S.dead[n]))n++;t.id=n;
+  S.tasks.forEach(x=>{if(x.nextId===o)x.nextId=n});if(S.skip&&S.skip[o]!==undefined){S.skip[n]=S.skip[o];delete S.skip[o]}return t}
 const age=t=>Math.floor((Date.now()-t.touched)/864e5);
 const key=t=>(t.date||'9999')+(t.time||''),byDate=(a,b)=>key(a)<key(b)?-1:1;
 const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -488,7 +494,7 @@ function act(a,id,val){const t=by(id);if(!t)return;
   else if(a==='untoday')t.on=null;
   else if(a==='resched'){if(!val)return;t.date=val;t.touched=Date.now()}
   else if(a==='del'){const i=S.tasks.indexOf(t);S.tasks=S.tasks.filter(x=>x!==t);save();render();   // 直接刪，5 秒內可按「復原」放回原位
-    toast('已刪除',null,()=>{S.tasks.splice(Math.min(i,S.tasks.length),0,t);save();render()},5000);return}
+    toast('已刪除',null,()=>{S.tasks.splice(Math.min(i,S.tasks.length),0,reid(t));save();render()},5000);return}
   else return;save();render()}
 document.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target.closest&&e.target.closest('.add')){
   if(e.target.id==='td-nm'&&(e.shiftKey||matchMedia('(pointer:coarse)').matches))return;   // Shift+Enter／手機的 Enter = 換行，按「新增」才送出
@@ -584,7 +590,8 @@ function applyBackup(b){   // 還原前先把目前的資料留一份，之後�
   try{localStorage.setItem(KP,JSON.stringify({at:Date.now(),tasks:S,tabs:notesTabs()}))}catch(e){}
   const out=[];
   if(b.tasks){const dead0=S.dead||{};S=b.tasks;norm();S.dead=Object.assign({},S.dead||{});   // 還原不能把刪除紀錄一起換掉，不然別台裝置上已刪的任務會被帶回來
-    Object.keys(dead0).forEach(id=>{if(!S.dead[id]||dead0[id]>S.dead[id])S.dead[id]=dead0[id]});save();render();out.push('任務 '+S.tasks.length+' 件')}
+    Object.keys(dead0).forEach(id=>{if(!S.dead[id]||dead0[id]>S.dead[id])S.dead[id]=dead0[id]});
+    S.tasks.forEach(t=>{if(S.dead[t.id])reid(t)});save();render();out.push('任務 '+S.tasks.length+' 件')}
   if(b.tabs&&typeof window.notesApplyTabs==='function'){window.notesApplyTabs(b.tabs);out.push('筆記 '+b.tabs.length+' 個標籤')}
   return '已還原：'+out.join('、')}
 const ago=ts=>{if(!ts)return null;const n=Math.floor((Date.now()-ts)/864e5);return n<=0?'今天':n===1?'昨天':n+' 天前'};
@@ -763,7 +770,10 @@ function statusUpd(){const el=document.getElementById('td-sync');if(!el)return;
   const [c,t]=stateNow();el.className='syn '+c;el.querySelector('span').textContent=t;
   el.setAttribute('aria-label','同步狀態：'+(t||'已同步'))}
 const SYNMSG={lock:'目前沒有同步權限（未登入或通行碼已過期），修改只存在這台，請重新登入',ok:'已同步到雲端',pend:'有修改還沒同步，連上網就會送出',off:'目前離線，修改都先存在手機，連上網會自動同步（橘點＝有修改還沒送出）',wait:'正在連線雲端…'};
-function syncClick(){const c=stateNow()[0].split(' ')[0];toast(SYNMSG[c]);if(navigator.onLine!==false)syncNow()}
+function syncClick(){const c=stateNow()[0].split(' ')[0];toast(SYNMSG[c]);if(navigator.onLine===false)return;
+  syncNow().then(async ok=>{if(!ok||!window._fbGetDoc)return;   // 同步完再讀一次雲端，數量對不上就明講，不再假裝已同步
+    try{const sn=await window._fbGetDoc(REF());if(!sn.exists())return;const R=JSON.parse(sn.data().json||'{}'),a=(S.tasks||[]).length,b=(R.tasks||[]).length;
+      toast(a===b?'已核對：本機與雲端都是 '+a+' 件任務':'⚠ 本機 '+a+' 件、雲端 '+b+' 件，還沒對上，請再按一次')}catch(e){}})}
 addEventListener('online',()=>{statusUpd();if(dirty||Date.now()-lastPullAt>2*6e4)syncNow()});   // 恢復連線：有東西要送、或超過 2 分鐘沒對過才連雲端
 addEventListener('offline',statusUpd);
 setInterval(statusUpd,1500);
