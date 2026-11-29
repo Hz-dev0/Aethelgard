@@ -63,9 +63,10 @@
         jobs.push({ key: t.id + '|' + t.date + '|' + t.time + '|' + lead, title: t.name, sub: '', time: t.time,
           due: new Date(t.date + 'T' + t.time).getTime(), tag: 't-' + t.id + '-' + t.date + '-' + t.time });
       for (const x of t.subs || []) {   // 小步驟自己的提醒：不受任務的提醒開關影響，設了就會提醒
-        if (x.done || !x.rd || !x.rt) continue;
-        jobs.push({ key: 's' + x.id + '|' + t.id + '|' + x.rd + '|' + x.rt + '|' + lead, title: t.name, sub: x.text, time: x.rt,
-          due: new Date(x.rd + 'T' + x.rt).getTime(), tag: 's-' + t.id + '-' + x.id + '-' + x.rd + '-' + x.rt });
+        const rd = (!x.rl && t.date) ? t.date : x.rd;   // 沒固定日期的小步驟提醒，跟任務日期走
+        if (x.done || !rd || !x.rt) continue;
+        jobs.push({ key: 's' + x.id + '|' + t.id + '|' + rd + '|' + x.rt + '|' + lead, title: t.name, sub: x.text, time: x.rt,
+          due: new Date(rd + 'T' + x.rt).getTime(), tag: 's-' + t.id + '-' + x.id + '-' + rd + '-' + x.rt });
       }
     }
     for (const j of jobs) {

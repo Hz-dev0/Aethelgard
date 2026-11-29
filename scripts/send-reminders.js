@@ -40,8 +40,9 @@ const GRACE = 60 * 6e4;   // GitHub 排程常延遲 10～30 分鐘甚至整輪�
     if (date && t.time && (t.rm === undefined ? def : t.rm) !== 0)
       add(t.id + '|' + date + '|' + t.time + '|' + lead, t.name, '', t.time, date, 't-' + t.id + '-' + date + '-' + t.time);
     for (const x of t.subs || []) {   // 小步驟自己的提醒：不受任務的提醒開關影響，設了就會提醒
-      if (x.done || !x.rd || !x.rt) continue;
-      add('s' + x.id + '|' + t.id + '|' + x.rd + '|' + x.rt + '|' + lead, t.name, x.text, x.rt, x.rd, 's-' + t.id + '-' + x.id + '-' + x.rd + '-' + x.rt);
+      const rd = (!x.rl && date) ? date : x.rd;   // 沒固定日期的小步驟提醒跟任務的有效日期走（重複任務沒開 App 時也會順延到今天）
+      if (x.done || !rd || !x.rt) continue;
+      add('s' + x.id + '|' + t.id + '|' + rd + '|' + x.rt + '|' + lead, t.name, x.text, x.rt, rd, 's-' + t.id + '-' + x.id + '-' + rd + '-' + x.rt);
     }
   }
 

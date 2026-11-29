@@ -53,7 +53,10 @@ const readSnaps=()=>{try{return JSON.parse(localStorage.getItem(KSN)||'[]')}catc
 function takeSnap(){try{const arr=readSnaps(),js=JSON.stringify(S);if(arr[0]&&arr[0].j===js)return;
   arr.unshift({at:Date.now(),n:(S.tasks||[]).length,j:js});arr.length=Math.min(arr.length,5);lastSnapAt=Date.now();
   try{localStorage.setItem(KSN,JSON.stringify(arr))}catch(e){arr.length=Math.max(1,arr.length-2);try{localStorage.setItem(KSN,JSON.stringify(arr))}catch(_){}}}catch(e){}}
-const save=()=>{pruneDoneExtras();stampChanges();S.updatedAt=Math.max(Date.now(),(S.updatedAt||0)+1);if(Date.now()-lastSnapAt>30*6e4)takeSnap();try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}dirty=true;saveSeq++;statusUpd();if(cloudReady){clearTimeout(pushT);pushT=setTimeout(push,3000)}};
+/* 小步驟提醒的日期預設跟任務一致：沒有被特地固定（rl）的，日期一律對齊任務日期；重複任務永遠跟隨（任務順延到今天，提醒也跟著到今天） */
+function syncSubDates(){S.tasks.forEach(t=>{if(t.done||!t.subs||!t.date||t.kind==='none')return;t.subs.forEach(x=>{if(!x.rt)return;if(isRep(t))delete x.rl;if(!x.rl&&x.rd!==t.date)x.rd=t.date})})}
+function subMigrate(){if(S.subMig)return;S.subMig=1;S.tasks.forEach(t=>{if(isRep(t)||!t.date)return;(t.subs||[]).forEach(x=>{if(x.rt&&x.rd&&x.rd!==t.date)x.rl=1})})}   // 舊資料一次性：一次性任務裡本來就設成別天的提醒保留為固定日期
+const save=()=>{pruneDoneExtras();syncSubDates();stampChanges();S.updatedAt=Math.max(Date.now(),(S.updatedAt||0)+1);if(Date.now()-lastSnapAt>30*6e4)takeSnap();try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}dirty=true;saveSeq++;statusUpd();if(cloudReady){clearTimeout(pushT);pushT=setTimeout(push,3000)}};
 const pad=n=>String(n).padStart(2,'0');
 const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
 const today=()=>ymd(new Date(Date.now()-S.cfg.reset*36e5));
@@ -257,7 +260,8 @@ function openSp(btn,sid){closeSp('ok');const t=by(detId),x=t&&(t.subs||[]).find(
   w.style.cssText=`left:${left}px;max-height:${avail}px;overflow-y:auto;${below?'top:'+(r.bottom+10):'bottom:'+(innerHeight-r.top+10)}px;--ax:${Math.max(16,Math.min(ww-16,r.left+r.width/2-left))}px`;w.classList.add(below?'dn':'up')}
 function closeSp(mode){const w=document.getElementById('td-sp'),bk=document.getElementById('td-sb');if(!w)return;
   const sid=w.dataset.sid,d=w.querySelector('#td-sd').value,tm=w.querySelector('#td-st').value;w.remove();bk&&bk.remove();
-  detSet(t=>{const x=(t.subs||[]).find(v=>v.id==sid);if(!x)return;if(mode!=='clr'&&tm){x.rd=d||today();x.rt=tm}else{delete x.rd;delete x.rt}})}
+  detSet(t=>{const x=(t.subs||[]).find(v=>v.id==sid);if(!x)return;if(mode!=='clr'&&tm){x.rt=tm;const fol=t.date&&t.kind!=='none'&&(isRep(t)||!d||d===t.date);   // 日期跟任務一致（或重複任務）＝跟隨任務日期；只有一次性任務特地改成別天才固定
+    if(fol){x.rd=t.date;delete x.rl}else{x.rd=d||today();x.rl=1}}else{delete x.rd;delete x.rt;delete x.rl}})}
 function noteEdit(on){const nv=pq('#td-nv'),nt=pq('#td-nt');if(!nv||!nt)return;
   if(on){nv.classList.add('hid');nt.classList.remove('hid');nt.style.height='auto';nt.style.height=Math.min(160,Math.max(64,nt.scrollHeight))+'px';nt.focus();nt.setSelectionRange(nt.value.length,nt.value.length)}
   else{const t=by(detId);if(t){const v=nt.value.trim()?nt.value:'';if(v!==(t.note||'')){t.note=v;save()}nv.innerHTML=linkify(t.note||'');detTint();
@@ -367,7 +371,7 @@ function fixRep(){let ch=false;S.tasks.forEach(t=>{if(t.done||!isRep(t))return;
   if(t.kind!=='dayonly'){t.kind='dayonly';ch=true}   // 舊資料：重複任務一律改成「指定」，才不會跑進快到期
   if(!t.date){t.date=(t.wd&&t.wd.length)?firstWd(t.wd):today();t.repeat=+t.repeat||0;ch=true}});if(ch)save()}
 /* 重複任務漏做：自動順延成今天（不問）。已經過了結束日的不順延，照一般的「過了日期」處理 */
-function rollRep(){let ch=false;const d=today();S.tasks.forEach(t=>{if(t.done||!isRep(t)||!t.date||t.date>=d||(t.until&&t.until<d))return;t.date=d;snapMap.set(t.id,tj(t));ch=true});if(ch)save()}
+function rollRep(){let ch=false;const d=today();S.tasks.forEach(t=>{if(t.done||!isRep(t)||!t.date||t.date>=d||(t.until&&t.until<d))return;t.date=d;if(t.subs)t.subs.forEach(x=>{if(x.rt){delete x.rl;x.rd=d}});snapMap.set(t.id,tj(t));ch=true});if(ch)save()}
 function renderToday(){fixRep();const d=today(),c=S.cfg,open=S.tasks.filter(t=>!t.done);
   const early=earlyItems(open);earlySig=earlySigOf(early);
   const lapsed=open.filter(t=>t.kind!=='none'&&t.date&&diff(t.date)<0);
@@ -486,7 +490,7 @@ function act(a,id,val){const t=by(id);if(!t)return;
         if(t.until&&ymd(x)>t.until){m+='　已到結束日，不再重複 🎉'}else{   // 超過結束日就不再長出下一次
         const nx={id:Date.now()+1,name:t.name,kind:'dayonly',date:ymd(x),time:t.time||'',repeat:wk?0:(+t.repeat||1),done:false,touched:Date.now()};if(wk)nx.wd=t.wd.slice();if(t.rm!==undefined)nx.rm=t.rm;if(t.until)nx.until=t.until;
         if(t.note)nx.note=t.note;if(t.subs&&t.subs.length){const b=Date.now();const off=Math.round((new Date(ymd(x)+'T12:00:00')-new Date((t.date||today())+'T12:00:00'))/864e5);   // 小步驟的提醒日期跟著任務一起往後挪相同天數，時間不變
-        nx.subs=t.subs.map((y,i)=>{const n={id:b+i,text:y.text,done:false};if(y.rd&&y.rt){const q=new Date(y.rd+'T12:00:00');q.setDate(q.getDate()+off);n.rd=ymd(q);n.rt=y.rt}return n})}   // 重複任務：備註和小步驟一起帶到下一次，小步驟全部重設為未完成
+        nx.subs=t.subs.map((y,i)=>{const n={id:b+i,text:y.text,done:false};if(y.rt){n.rd=ymd(x);n.rt=y.rt}return n})}   // 重複任務：備註和小步驟一起帶到下一次，小步驟全部重設為未完成
         S.tasks.push(nx);t.nextId=nx.id;m+=wk?'　下次 '+(x.getMonth()+1)+'/'+x.getDate()+'（週'+QW[x.getDay()]+'）提醒':'　'+(+t.repeat||1)+' 天後再提醒'}}
       toast(m,t.id)}
     else{if(t.nextId){const n=by(t.nextId);if(n&&!n.done)S.tasks=S.tasks.filter(x=>x!==n);t.nextId=null}toast('已取消完成')}}
@@ -804,7 +808,7 @@ window.todoGo=go;
 function wrapShowPage(){const sp=window.showPage;if(typeof sp!=='function'||sp._td)return;
   window.showPage=function(id,skip){if(OLD.includes(id))id='todo';const r=sp.call(this,id,skip);markTabs(id==='notes'?'notes':view);return r};window.showPage._td=1}
 function setTop(){const b=document.getElementById('td-topbar');if(b)document.documentElement.style.setProperty('--tdtop',b.offsetHeight+'px')}
-function boot(){wrapShowPage();rebuildSnap();applyTok();
+function boot(){subMigrate();wrapShowPage();rebuildSnap();applyTok();
   try{dirty=(S.updatedAt||0)>(Number(localStorage.getItem(KS))||0)}catch(e){}statusUpd();
   setTop();addEventListener('resize',setTop);go('today');startCloud()}
 
