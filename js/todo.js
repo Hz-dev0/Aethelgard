@@ -13,7 +13,7 @@ const norm=()=>{S=S||{};S.tasks=S.tasks||[];S.cfg=Object.assign({soon:3,stale:14
   if(S.dead)S.tasks=S.tasks.filter(t=>!S.dead[t.id])};norm();   // 墓碑裡的 id 一律不留：舊版裝置推上來的殘留、合併漏網的，都在這裡擋掉
 
 let view='today',fpOpen=false,sugId=null,pend=null,ovMode='';
-let dirty=false,saveSeq=0,cloudReady=false,pushT=0,pullTries=0;
+let dirty=false,saveSeq=0,cloudReady=false,pushT=0,pullTries=0,lastErr='',errToastAt=0;
 /* 完成紀錄只看最近五條：從第六條開始，備註和小步驟就不留了（任務本身和完成次數照舊保留） */
 const KEEP_RECENT=5;   // 備註／小步驟保留到最近 5 條完成紀錄（畫面顯示 4 條 + 1 條緩衝，避免剛完成又取消時資料不見）
 const DONE_TTL=90*864e5;   // 完成超過 90 天的任務直接清掉（畫面只用得到今天／近 7 日／最近 4 條；單日最高另外存在 S.best）
@@ -657,7 +657,9 @@ let lastPushJson='';   // 上次成功寫進雲端的內容：一樣就不重複
 /* 判斷「誰有新東西」不再拿兩台裝置的時鐘互相比大小（時鐘差幾分鐘就會誤判成「雲端比較舊」而把對方的修改蓋掉）：
    雲端版本只跟「這台上次看到／寫入的雲端版本」比有沒有變；本機有沒有改，只跟本機自己的時間比。 */
 const KC=K+'_cloudv';
-const getCV=()=>Number(localStorage.getItem(KC))||0,setCV=v=>{try{localStorage.setItem(KC,String(v))}catch(e){}};
+let memCV=Number(localStorage.getItem(KC))||0;   // 這個實例「自己的資料」是以哪一版雲端為基準：放記憶體，不看 localStorage（同台裝置開兩個分頁／PWA 時，另一個實例改了 localStorage，不能讓這個舊實例誤以為雲端沒變）
+const getCV=()=>memCV,setCV=v=>{memCV=v;try{localStorage.setItem(KC,String(v))}catch(e){}};
+function noteErr(where,e){lastErr=(e&&(e.code||e.message))||'unknown';console.warn('[todo '+where+']',e);if(Date.now()-errToastAt>60000){errToastAt=Date.now();try{toast('⚠ 雲端'+where+'失敗（'+lastErr+'），畫面可能是舊資料')}catch(_){}}statusUpd()}
 let rLater=false;
 function applyTok(){if(S.cfg&&S.cfg.tok&&typeof window._setTokenMinutes==='function')window._setTokenMinutes(S.cfg.tok)}
 function remoteApplied(){   // 收到別台裝置的內容後：設定值、畫面都跟著更新
@@ -713,9 +715,12 @@ async function txRun(){
         const nu=Math.max(Date.now(),(S.updatedAt||0)+1,(R.updatedAt||0)+1),M=mergeS(S,R);M.updatedAt=nu;const js=JSON.stringify(M);
         tx.set(ref,{json:js,updatedAt:nu},{merge:true});r={X:M,wrote:true,cv:nu,js,conf:mergeS.conf};return}
       if(!localNew){r={idle:true};return}
-      const u=S.updatedAt||Date.now(),js=JSON.stringify(S);
-      if(js===lastPushJson){r={idle:true};return}
-      tx.set(ref,{json:js,updatedAt:u},{merge:true});r={wrote:true,cv:u,js}});
+      const u=S.updatedAt||Date.now(),js0=JSON.stringify(S);
+      if(js0===lastPushJson){r={idle:true};return}
+      /* 墓碑只增不減：就算「雲端沒變」，寫出去之前也先把雲端現有的墓碑併進來，並濾掉已被刪的任務 */
+      const R0=JSON.parse(d.json||'{}'),dd=Object.assign({},R0.dead||{});Object.keys(S.dead||{}).forEach(k=>{dd[k]=Math.max(dd[k]||0,S.dead[k])});
+      const keep=(S.tasks||[]).filter(t=>!dd[t.id]),W=Object.assign({},S,{dead:dd,tasks:keep}),js=JSON.stringify(W);
+      tx.set(ref,{json:js,updatedAt:u},{merge:true});r={wrote:true,cv:u,js};if(keep.length!==(S.tasks||[]).length)r.X=W});
     const edited=saveSeq!==seq0;   // 交易進行中使用者又改了東西：套用雲端內容時要再合併一次，不能直接蓋掉
     if(r.X){takeSnap();
       if(edited){S=mergeS(S,r.X);norm();S.updatedAt=Math.max(Date.now(),S.updatedAt||0,r.X.updatedAt||0)+1}
@@ -729,12 +734,12 @@ async function txRun(){
   }finally{txBusy=false;if(lsnLate){lsnLate=false;setTimeout(()=>{if(!txBusy&&hasTx())pushTx().catch(()=>{})},300)}}}
 async function push(){   // 先合併再推；有交易就走交易，沒有（舊版 firebase-init.js 還在快取）才退回舊作法
   if(!hasTx())return pushLegacy();
-  try{if(navigator.onLine!==false)await pushTx()}catch(e){console.warn('[todo push]',e)}
+  try{if(navigator.onLine!==false){await pushTx();lastErr=''}}catch(e){noteErr('寫入',e)}
   statusUpd()}
 async function pull(){
   if(!hasTx())return pullLegacy();
   if(!(window._fbIsOwner&&window._fbUid))return false;
-  try{await pushTx();cloudReady=true;lastPullAt=Date.now();statusUpd();return true}catch(e){console.warn('[todo pull]',e);return false}}
+  try{await pushTx();cloudReady=true;lastErr='';lastPullAt=Date.now();statusUpd();return true}catch(e){noteErr('讀取',e);return false}}
 /* 即時監聽：別台裝置一推上雲端，這台馬上跟著更新（不用等切回前景或重新整理） */
 let unsubTodo=null;
 function listen(){
@@ -763,8 +768,9 @@ function stateNow(){
   const nd=(typeof _notesDirty!=='undefined'&&_notesDirty)||(typeof window._notesPendingGet==='function'&&window._notesPendingGet()),pend=dirty||nd;
   if(navigator.onLine===false)return[pend?'off pend':'off','離線'];
   if(!(window._fbIsOwner&&window._fbUid)&&(cloudReady||window._fbUid))return['lock','無同步權限'];   // 通行碼過期／未登入：syncNow 不會動，燈不能再顯示成綠色   // 離線且有待同步：同樣顯示「離線」，圓點改橘色
+  if(lastErr)return['lock','同步失敗：'+lastErr];
   if(pend)return['pend','待同步'];
-  if(!cloudReady)return['wait','連線中'];
+  if(!cloudReady)return[lastErr?'lock':'wait',lastErr?'未連上雲端：'+lastErr:'連線中'];
   return['ok','']}
 function statusUpd(){const el=document.getElementById('td-sync');if(!el)return;
   const [c,t]=stateNow();el.className='syn '+c;el.querySelector('span').textContent=t;
