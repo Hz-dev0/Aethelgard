@@ -792,10 +792,17 @@ setInterval(()=>{if(view!=='today'||document.hidden||detId||document.getElementB
   if(earlySigOf(earlyItems(S.tasks.filter(t=>!t.done)))!==earlySig)render()},60000);
 
 function startCloud(){
-  const t=setInterval(async()=>{
-    if(!(window._fbIsOwner&&window._fbUid&&window._fbGetDoc))return;
-    clearInterval(t);
-    const go=async()=>{if(await pull()){applyTok();listen();setTimeout(suggest,1500)}else if(++pullTries<6)setTimeout(go,8000)};go()},800);
+  /* 常駐監看登入狀態：訪客通行證到期→重新輸入通行碼（同一頁面）後，要重新對雲端＋重掛監聽。
+     原本只在第一次登入時跑一次，之後 B 重新登入就不會再讀雲端，畫面停在舊資料。 */
+  let armedKey='';
+  const dropListener=()=>{if(unsubTodo){try{unsubTodo()}catch(_){}unsubTodo=null}};
+  setInterval(()=>{
+    const ok=!!(window._fbIsOwner&&window._fbUid&&window._fbGetDoc&&!window._fbGuestAccessPending);
+    if(!ok){if(armedKey){armedKey='';dropListener()}return}
+    const key=(window._fbAuthUid||'')+'|'+window._fbUid;
+    if(key===armedKey)return;
+    armedKey=key;dropListener();pullTries=0;
+    const go=async()=>{if(armedKey!==key)return;if(await pull()){applyTok();listen();setTimeout(suggest,1500)}else setTimeout(go,Math.min(8000*(++pullTries),60000))};go()},800);   // 讀不到雲端就一直重試（最長間隔 60 秒），不再 6 次後放棄；cloudReady 沒成立前 save() 不會推雲端
   document.addEventListener('visibilitychange',()=>{   // 切回前景：有東西要送、或超過 10 分鐘沒對過才讀雲端（不再每次切回來都讀一次）
     if(document.hidden){if(dirty&&cloudReady){clearTimeout(pushT);(hasTx()?pushTx():pushRaw()).catch(e=>console.warn('[todo push]',e))}return}   // 離開前把還沒送的先送出（debounce 拉長後的保險）
     if(dirty||Date.now()-lastPullAt>15*1e3)syncNow()})}
